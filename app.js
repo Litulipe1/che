@@ -111,7 +111,7 @@
   }
 
   const defaultSettings = {
-    depth: 12,
+    depth: 10,
     multiPv: 3,
     suggestFor: "all",
     showArrows: true,
@@ -124,7 +124,7 @@
       if (!raw) return Object.assign({}, defaultSettings);
       const parsed = JSON.parse(raw);
       return {
-        depth: Math.max(8, Math.min(18, parseInt(parsed.depth, 10) || 12)),
+        depth: Math.max(8, Math.min(18, parseInt(parsed.depth, 10) || 10)),
         multiPv: parsed.multiPv === 1 ? 1 : 3,
         suggestFor: parsed.suggestFor === "w" || parsed.suggestFor === "b" ? parsed.suggestFor : "all",
         showArrows: parsed.showArrows !== false,
@@ -167,12 +167,56 @@
   };
 
   const squareEls = new Map();
+  let uiRenderTimer = null;
+  let pendingBadgeText = null;
+
+  function clearPendingUiRender() {
+    if (uiRenderTimer) {
+      clearTimeout(uiRenderTimer);
+      uiRenderTimer = null;
+    }
+    pendingBadgeText = null;
+  }
+
+  function flushAnalysisUi() {
+    clearPendingUiRender();
+    renderEvalBar();
+    renderSuggestion();
+    renderCandidates();
+    renderOverlaySvg();
+  }
+
+  function scheduleAnalysisUi(badgeText, immediate) {
+    if (immediate) {
+      clearPendingUiRender();
+      if (badgeText) setEngineBadge(badgeText, "normal");
+      renderEvalBar();
+      renderSuggestion();
+      renderCandidates();
+      renderOverlaySvg();
+      return;
+    }
+    if (badgeText) pendingBadgeText = badgeText;
+    if (uiRenderTimer) return;
+    uiRenderTimer = setTimeout(() => {
+      uiRenderTimer = null;
+      if (pendingBadgeText) {
+        setEngineBadge(pendingBadgeText, "normal");
+        pendingBadgeText = null;
+      }
+      renderEvalBar();
+      renderSuggestion();
+      renderCandidates();
+      renderOverlaySvg();
+    }, 90);
+  }
 
   const engine = new ChessEngine({
     onState: handleEngineState,
     onUpdate: handleEngineUpdate,
     onComplete: handleEngineComplete,
     onError: (msg) => {
+      clearPendingUiRender();
       showError(msg);
       renderSuggestion();
     }
@@ -195,10 +239,7 @@
 
   function classifyMove(record, beforeEval, afterEval, gameState) {
     if (gameState.isCheckmate) {
-      return {
-        meta: QUALITY_META.best,
-        winLoss: 0
-      };
+      return { meta: QUALITY_META.best, winLoss: 0 };
     }
 
     const moverSign = record.moverColor === "w" ? 1 : -1;
@@ -297,16 +338,12 @@
       return;
     }
     if (engineState === "ready") {
-      if (state.paused) {
-        setEngineBadge("Jeda", "paused");
-      } else {
-        setEngineBadge("Siap", "normal");
-      }
+      setEngineBadge(state.paused ? "Jeda" : "Siap", state.paused ? "paused" : "normal");
       return;
     }
     if (engineState === "searching") {
       if (extra.searchId !== state.activeSearchId) return;
-      if (extra.purpose === "pre-eval") {
+      if (extra.purpose === "post-eval") {
         setEngineBadge("Menilai langkah...", "normal");
       } else {
         setEngineBadge("Menganalisis D0/" + extra.targetDepth, "normal");
@@ -316,12 +353,7 @@
 
   function handleEngineUpdate(payload) {
     if (payload.searchId !== state.activeSearchId) return;
-
-    if (payload.purpose === "pre-eval") {
-      setEngineBadge("Menilai langkah...", "normal");
-      return;
-    }
-
+    if (payload.purpose === "post-eval") return;
     if (payload.fen !== state.activeMainFen) return;
 
     const top = payload.lines[0];
@@ -336,24 +368,21 @@
     };
     state.currentLines = payload.lines;
 
-    if (payload.meta && payload.meta.record && payload.meta.beforeEval && payload.depth >= 8) {
+    if (payload.meta && payload.meta.record && payload.meta.beforeEval && payload.depth >= 6) {
       applyRatingToRecord(payload.meta.record, payload.meta.beforeEval, top, {
         isCheckmate: false,
         winner: null
       });
     }
 
-    setEngineBadge("Menganalisis D" + payload.depth + "/" + payload.targetDepth, "normal");
-    renderEvalBar();
-    renderSuggestion();
-    renderCandidates();
-    renderOverlaySvg();
+    const badge = "Menganalisis D" + payload.depth + "/" + payload.targetDepth;
+    scheduleAnalysisUi(badge, payload.depth <= 3);
   }
 
   function handleEngineComplete(payload) {
     if (payload.searchId !== state.activeSearchId) return;
 
-    if (payload.purpose === "pre-eval") {
+    if (payload.purpose === "post-eval") {
       const meta = payload.meta || {};
       const beforeEval = payload.lines[0]
         ? {
@@ -366,43 +395,26 @@
           }
         : null;
 
+      if (beforeEval && meta.record && meta.afterEval) {
+        applyRatingToRecord(meta.record, beforeEval, meta.afterEval, {
+          isCheckmate: false,
+          winner: null
+        });
+      }
+
       if (meta.afterTerminal) {
-        if (beforeEval && meta.record) {
-          applyRatingToRecord(
-            meta.record,
-            beforeEval,
-            { scoreType: "cp", scoreValue: 0, winWhite: 50 },
-            { isCheckmate: false, winner: null }
-          );
-        }
         renderTerminalEngineStatus();
-        return;
-      }
-
-      if (state.paused || state.editorMode) {
+      } else if (state.paused || state.editorMode) {
         setEngineBadge("Jeda", "paused");
-        return;
+      } else {
+        setEngineBadge("Siap D" + (meta.mainDepth || state.settings.depth), "normal");
       }
-
-      if (state.game.fen() !== meta.afterFen) return;
-
-      state.activeMainFen = meta.afterFen;
-      state.activeSearchId = engine.analyze({
-        fen: meta.afterFen,
-        depth: state.settings.depth,
-        multiPv: state.settings.multiPv,
-        purpose: "main",
-        meta: {
-          record: meta.record,
-          beforeEval: beforeEval
-        }
-      });
       return;
     }
 
     if (payload.fen !== state.activeMainFen) return;
 
-    const top = payload.lines[0];
+    const top = payload.lines[0] || null;
     if (top) {
       state.currentEvalWhite = {
         scoreType: top.scoreType,
@@ -421,14 +433,50 @@
       }
     }
 
+    flushAnalysisUi();
+
+    const meta = payload.meta || {};
+    if (
+      top &&
+      meta.needsPostEval &&
+      meta.record &&
+      state.settings.showQuality &&
+      !state.paused &&
+      !state.editorMode &&
+      state.currentPly > 0 &&
+      state.moveHistory[state.currentPly - 1] === meta.record
+    ) {
+      const freshBefore = engine.getCached(meta.record.fenBefore);
+      if (freshBefore && freshBefore.depth >= 6) {
+        applyRatingToRecord(meta.record, freshBefore, top, {
+          isCheckmate: false,
+          winner: null
+        });
+        setEngineBadge("Siap D" + payload.depth, "normal");
+        return;
+      }
+
+      state.activeSearchId = engine.analyze({
+        fen: meta.record.fenBefore,
+        depth: 8,
+        multiPv: 1,
+        purpose: "post-eval",
+        meta: {
+          record: meta.record,
+          afterEval: top,
+          mainDepth: payload.depth,
+          afterTerminal: false
+        }
+      });
+      setEngineBadge("Menilai langkah...", "normal");
+      return;
+    }
+
     setEngineBadge("Siap D" + payload.depth, "normal");
-    renderEvalBar();
-    renderSuggestion();
-    renderCandidates();
-    renderOverlaySvg();
   }
 
   function renderTerminalEngineStatus() {
+    clearPendingUiRender();
     if (state.game.in_checkmate()) {
       const winner = state.game.turn() === "w" ? "b" : "w";
       state.currentEvalWhite = {
@@ -469,6 +517,7 @@
   function startPositionAnalysis(opts) {
     const options = opts || {};
     const fen = state.game.fen();
+    clearPendingUiRender();
     state.activeMainFen = fen;
     state.currentLines = [];
 
@@ -498,7 +547,7 @@
         }
 
         const cachedBefore = engine.getCached(record.fenBefore);
-        if (cachedBefore && cachedBefore.depth >= 8) {
+        if (cachedBefore && cachedBefore.depth >= 6) {
           applyRatingToRecord(
             record,
             cachedBefore,
@@ -515,12 +564,12 @@
           renderFeedbackCard();
           state.activeSearchId = engine.analyze({
             fen: record.fenBefore,
-            depth: Math.min(state.settings.depth, 10),
+            depth: 8,
             multiPv: 1,
-            purpose: "pre-eval",
+            purpose: "post-eval",
             meta: {
               record: record,
-              afterFen: fen,
+              afterEval: { scoreType: "cp", scoreValue: 0, winWhite: 50 },
               afterTerminal: true
             }
           });
@@ -566,48 +615,42 @@
     const record = options.newMoveRecord || null;
     if (record && state.settings.showQuality) {
       const cachedBefore = engine.getCached(record.fenBefore);
-      if (!cachedBefore || cachedBefore.depth < 8) {
-        record.ratingStatus = "pending";
-        renderFeedbackCard();
+      if (cachedBefore && cachedBefore.depth >= 6) {
+        if (cachedCurrent && cachedCurrent.depth >= 6) {
+          applyRatingToRecord(record, cachedBefore, cachedCurrent, {
+            isCheckmate: false,
+            winner: null
+          });
+        } else {
+          record.ratingStatus = "pending";
+          renderFeedbackCard();
+        }
         state.activeSearchId = engine.analyze({
-          fen: record.fenBefore,
-          depth: Math.min(state.settings.depth, 10),
-          multiPv: 1,
-          purpose: "pre-eval",
+          fen: fen,
+          depth: state.settings.depth,
+          multiPv: state.settings.multiPv,
+          purpose: "main",
           meta: {
             record: record,
-            afterFen: fen,
-            afterTerminal: false
+            beforeEval: cachedBefore,
+            needsPostEval: false
           }
-        });
-        setEngineBadge("Menilai langkah...", "normal");
-        renderEvalBar();
-        renderSuggestion();
-        renderCandidates();
-        renderOverlaySvg();
-        return;
-      }
-
-      if (cachedCurrent && cachedCurrent.depth >= 8) {
-        applyRatingToRecord(record, cachedBefore, cachedCurrent, {
-          isCheckmate: false,
-          winner: null
         });
       } else {
         record.ratingStatus = "pending";
         renderFeedbackCard();
+        state.activeSearchId = engine.analyze({
+          fen: fen,
+          depth: state.settings.depth,
+          multiPv: state.settings.multiPv,
+          purpose: "main",
+          meta: {
+            record: record,
+            beforeEval: null,
+            needsPostEval: true
+          }
+        });
       }
-
-      state.activeSearchId = engine.analyze({
-        fen: fen,
-        depth: state.settings.depth,
-        multiPv: state.settings.multiPv,
-        purpose: "main",
-        meta: {
-          record: record,
-          beforeEval: cachedBefore
-        }
-      });
     } else {
       state.activeSearchId = engine.analyze({
         fen: fen,
@@ -788,7 +831,12 @@
     if (state.editorMode) return;
 
     const currentFen = state.game.fen();
-    if (state.settings.showArrows && shouldShowSuggestionForTurn() && state.currentLines.length > 0) {
+    if (
+      state.settings.showArrows &&
+      shouldShowSuggestionForTurn() &&
+      state.activeMainFen === currentFen &&
+      state.currentLines.length > 0
+    ) {
       const styles = [
         null,
         { stroke: "rgba(76, 175, 80, 0.85)", width: 17, marker: "url(#arrowHeadBest)" },
@@ -799,11 +847,9 @@
       for (let i = state.currentLines.length - 1; i >= 0; i--) {
         const line = state.currentLines[i];
         if (!line || !line.firstMove) continue;
-        const verified = ChessEval.validateLegalUci(currentFen, line.firstMove.uci);
-        if (!verified) continue;
 
-        const from = squareToCoords(verified.from, state.flipped);
-        const to = squareToCoords(verified.to, state.flipped);
+        const from = squareToCoords(line.firstMove.from, state.flipped);
+        const to = squareToCoords(line.firstMove.to, state.flipped);
         const x1 = from.col * 100 + 50;
         const y1 = from.row * 100 + 50;
         const x2 = to.col * 100 + 50;
@@ -966,17 +1012,9 @@
     }
 
     const top = state.currentLines[0];
-    if (!top || !top.firstMove) {
+    if (!top || !top.firstMove || state.activeMainFen !== state.game.fen()) {
       els.suggestionEval.textContent = ChessEval.formatEvalWhite(state.currentEvalWhite);
       els.suggestionText.textContent = "Menganalisis langkah terbaik...";
-      els.suggestionPv.textContent = "";
-      els.btnPlayBest.disabled = true;
-      return;
-    }
-
-    const verified = ChessEval.validateLegalUci(state.game.fen(), top.firstMove.uci);
-    if (!verified) {
-      els.suggestionText.textContent = "Menunggu pembaruan posisi...";
       els.suggestionPv.textContent = "";
       els.btnPlayBest.disabled = true;
       return;
@@ -1047,16 +1085,14 @@
       return;
     }
 
-    if (state.currentLines.length === 0) {
+    if (state.currentLines.length === 0 || state.activeMainFen !== state.game.fen()) {
       els.candidatesList.innerHTML = `<div class="empty-hint">Belum ada kandidat langkah.</div>`;
       return;
     }
 
-    const currentFen = state.game.fen();
     for (let i = 0; i < state.currentLines.length; i++) {
       const line = state.currentLines[i];
       if (!line || !line.firstMove) continue;
-      if (!ChessEval.validateLegalUci(currentFen, line.firstMove.uci)) continue;
 
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1121,16 +1157,16 @@
       els.historyStrip.appendChild(chip);
     }
 
-  const activeChip = els.historyStrip.querySelector(".history-chip.active");
- if (activeChip) {
-   const stripRect = els.historyStrip.getBoundingClientRect();
-   const chipRect = activeChip.getBoundingClientRect();
-   if (chipRect.left < stripRect.left) {
-     els.historyStrip.scrollLeft += chipRect.left - stripRect.left - 8;
-   } else if (chipRect.right > stripRect.right) {
-     els.historyStrip.scrollLeft += chipRect.right - stripRect.right + 8;
-   }
- }
+    const activeChip = els.historyStrip.querySelector(".history-chip.active");
+    if (activeChip) {
+      const stripRect = els.historyStrip.getBoundingClientRect();
+      const chipRect = activeChip.getBoundingClientRect();
+      if (chipRect.left < stripRect.left) {
+        els.historyStrip.scrollLeft += chipRect.left - stripRect.left - 8;
+      } else if (chipRect.right > stripRect.right) {
+        els.historyStrip.scrollLeft += chipRect.right - stripRect.right + 8;
+      }
+    }
   }
 
   function executeMove(from, to, promotion) {
@@ -1493,6 +1529,7 @@
     els.editorError.classList.add("hidden");
     els.editorPanel.classList.remove("hidden");
     els.btnToggleEditor.textContent = "Tutup Editor";
+    clearPendingUiRender();
     engine.cancel();
     renderBoard();
     renderFeedbackCard();
@@ -1734,7 +1771,7 @@
     });
 
     els.depthSlider.addEventListener("input", () => {
-      state.settings.depth = parseInt(els.depthSlider.value, 10) || 12;
+      state.settings.depth = parseInt(els.depthSlider.value, 10) || 10;
       els.depthValue.textContent = String(state.settings.depth);
     });
 
@@ -1800,6 +1837,7 @@
     });
 
     window.addEventListener("beforeunload", () => {
+      clearPendingUiRender();
       engine.dispose();
     });
   }
