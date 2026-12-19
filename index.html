@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ChessAnalyzer</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>ChessAnalyzer</h1>
+        <span id="turnIndicator" class="pill pill-turn">
+          <span class="turn-dot white"></span>
+          <span id="turnText">Putih</span>
+        </span>
+      </div>
+      <div class="status-group">
+        <span id="gameStatusBadge" class="pill pill-normal">Normal</span>
+        <span id="engineStatusBadge" class="pill pill-engine">Menyiapkan engine</span>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="error-banner hidden" role="alert">
+      <span id="errorBannerText"></span>
+      <button id="btnDismissError" type="button" class="btn-icon" aria-label="Tutup pesan error">Tutup</button>
+    </div>
+
+    <main class="workspace">
+      <section class="board-section">
+        <div class="board-row">
+          <div id="evalBar" class="eval-bar" aria-label="Evaluasi posisi">
+            <div id="evalFillWhite" class="eval-fill-white"></div>
+            <span id="evalScoreText" class="eval-score-text">0.0</span>
+          </div>
+
+          <div id="boardWrapper" class="board-wrapper">
+            <div id="board" class="board" role="grid" aria-label="Papan catur"></div>
+            <svg id="overlaySvg" class="overlay-svg" viewBox="0 0 800 800" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <marker id="arrowHeadBest" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
+                  <polygon points="0 0, 4 2, 0 4" fill="rgba(76, 175, 80, 0.9)"></polygon>
+                </marker>
+                <marker id="arrowHeadSecond" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
+                  <polygon points="0 0, 4 2, 0 4" fill="rgba(66, 165, 245, 0.85)"></polygon>
+                </marker>
+                <marker id="arrowHeadThird" markerWidth="4" markerHeight="4" refX="2.4" refY="2" orient="auto">
+                  <polygon points="0 0, 4 2, 0 4" fill="rgba(255, 167, 38, 0.85)"></polygon>
+                </marker>
+              </defs>
+              <g id="arrowLayer"></g>
+              <g id="badgeLayer"></g>
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <section class="side-section">
+        <div id="suggestionCard" class="card suggestion-card">
+          <div class="suggestion-head">
+            <span class="card-label">Saran Langkah Terbaik</span>
+            <span id="suggestionEval" class="eval-pill">0.0</span>
+          </div>
+          <div id="suggestionText" class="suggestion-main">Menunggu analisis...</div>
+          <div id="suggestionPv" class="suggestion-pv"></div>
+          <div class="suggestion-actions">
+            <button id="btnPlayBest" type="button" class="btn btn-primary" disabled>Mainkan Saran</button>
+          </div>
+        </div>
+
+        <div id="feedbackCard" class="card feedback-card hidden">
+          <div class="feedback-row">
+            <div class="feedback-left">
+              <span id="feedbackBadge" class="quality-badge"></span>
+              <span id="feedbackMoveText" class="feedback-move"></span>
+            </div>
+            <span id="feedbackEvalDelta" class="feedback-delta"></span>
+          </div>
+          <div id="feedbackBetter" class="feedback-better hidden"></div>
+          <button id="btnRetryMove" type="button" class="btn btn-secondary btn-sm hidden">Ulangi Langkah</button>
+        </div>
+
+        <div id="candidatesCard" class="card">
+          <div class="card-label">Kandidat Langkah (MultiPV)</div>
+          <div id="candidatesList" class="candidates-list">
+            <div class="empty-hint">Belum ada kandidat langkah.</div>
+          </div>
+        </div>
+
+        <div id="historyCard" class="card">
+          <div class="card-label">Riwayat Langkah</div>
+          <div id="historyStrip" class="history-strip">
+            <span class="empty-hint">Belum ada langkah dimainkan.</span>
+          </div>
+        </div>
+
+        <div class="action-grid">
+          <button id="btnUndo" type="button" class="btn btn-secondary">Undo</button>
+          <button id="btnRedo" type="button" class="btn btn-secondary">Redo</button>
+          <button id="btnFlip" type="button" class="btn btn-secondary">Flip</button>
+          <button id="btnReset" type="button" class="btn btn-secondary">Reset</button>
+          <button id="btnToggleEditor" type="button" class="btn btn-secondary">Editor</button>
+          <button id="btnCopyFen" type="button" class="btn btn-secondary">Salin FEN</button>
+          <button id="btnOpenFenModal" type="button" class="btn btn-secondary">Tempel FEN</button>
+          <button id="btnTogglePause" type="button" class="btn btn-secondary">Jeda</button>
+        </div>
+
+        <div id="editorPanel" class="card editor-panel hidden">
+          <div class="card-label">Editor Posisi Manual</div>
+          <div id="editorPalette" class="editor-palette"></div>
+          <div class="editor-options">
+            <div class="option-block">
+              <span class="option-label">Giliran</span>
+              <div class="segmented">
+                <button id="editorTurnWhite" type="button" class="seg-btn active">Putih</button>
+                <button id="editorTurnBlack" type="button" class="seg-btn">Hitam</button>
+              </div>
+            </div>
+            <div class="option-block">
+              <span class="option-label">Hak Rokade</span>
+              <div class="checkbox-row">
+                <label><input type="checkbox" id="castleK" checked> K</label>
+                <label><input type="checkbox" id="castleQ" checked> Q</label>
+                <label><input type="checkbox" id="castlek" checked> k</label>
+                <label><input type="checkbox" id="castleq" checked> q</label>
+              </div>
+            </div>
+          </div>
+          <div id="editorError" class="inline-error hidden"></div>
+          <div class="editor-buttons">
+            <button id="btnEditorClear" type="button" class="btn btn-secondary btn-sm">Kosongkan</button>
+            <button id="btnEditorStart" type="button" class="btn btn-secondary btn-sm">Posisi Awal</button>
+            <button id="btnEditorCancel" type="button" class="btn btn-secondary btn-sm">Batal</button>
+            <button id="btnEditorDone" type="button" class="btn btn-primary btn-sm">Selesai & Analisis</button>
+          </div>
+        </div>
+
+        <details id="settingsPanel" class="card settings-panel">
+          <summary class="settings-summary">Pengaturan Analisis</summary>
+          <div class="settings-body">
+            <div class="setting-row">
+              <div class="setting-label-row">
+                <label for="depthSlider">Kedalaman (Depth)</label>
+                <span id="depthValue" class="mono">12</span>
+              </div>
+              <input id="depthSlider" type="range" min="8" max="18" step="1" value="12">
+            </div>
+
+            <div class="setting-row">
+              <span class="option-label">Jumlah Kandidat (MultiPV)</span>
+              <div class="segmented">
+                <button id="multiPv1" type="button" class="seg-btn">1 Baris</button>
+                <button id="multiPv3" type="button" class="seg-btn active">3 Baris</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <span class="option-label">Saran untuk</span>
+              <div class="segmented">
+                <button id="suggestAll" type="button" class="seg-btn active">Semua</button>
+                <button id="suggestWhite" type="button" class="seg-btn">Putih</button>
+                <button id="suggestBlack" type="button" class="seg-btn">Hitam</button>
+              </div>
+            </div>
+
+            <label class="toggle-row">
+              <span>Tampilkan Panah Saran</span>
+              <input id="toggleArrows" type="checkbox" checked>
+            </label>
+
+            <label class="toggle-row">
+              <span>Indikator Kualitas Langkah</span>
+              <input id="toggleQuality" type="checkbox" checked>
+            </label>
+          </div>
+        </details>
+      </section>
+    </main>
+  </div>
+
+  <div id="fenModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="fenModalTitle">
+    <div class="modal-card">
+      <h2 id="fenModalTitle">Tempel FEN</h2>
+      <textarea id="fenInput" rows="3" placeholder="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"></textarea>
+      <div id="fenError" class="inline-error hidden"></div>
+      <div class="modal-actions">
+        <button id="btnFenCancel" type="button" class="btn btn-secondary">Batal</button>
+        <button id="btnFenApply" type="button" class="btn btn-primary">Terapkan</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="promotionModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="promoModalTitle">
+    <div class="modal-card">
+      <h2 id="promoModalTitle">Pilih Bidak Promosi</h2>
+      <div id="promotionChoices" class="promo-grid"></div>
+      <div class="modal-actions">
+        <button id="btnPromoCancel" type="button" class="btn btn-secondary">Batal</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="./vendor/chess.js"></script>
+  <script src="./pieces.js"></script>
+  <script src="./engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
