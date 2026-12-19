@@ -144,10 +144,16 @@
       this.uciOk = false;
       this.ready = false;
       this.failed = false;
+
       this.initTimer = null;
       this.uciRetryTimer = null;
+      this.readyTimer = null;
+      this.isReadyRetryTimer = null;
+
       this.msgCount = 0;
       this.lastMessages = [];
+      this.sentCmds = [];
+      this.availableOptions = new Set();
 
       this.currentMultiPv = 3;
       this.appliedMultiPv = null;
@@ -231,7 +237,7 @@
         if (!line) continue;
         this.msgCount += 1;
         this.lastMessages.push(line);
-        if (this.lastMessages.length > 3) {
+        if (this.lastMessages.length > 5) {
           this.lastMessages.shift();
         }
         this._handleLine(line);
@@ -241,21 +247,20 @@
     async _handleTimeout() {
       if (this.ready || this.failed) return;
 
+      const shortMsgs = this.lastMessages.map((m) => m.slice(0, 40)).join(" | ");
+      const cmds = this.sentCmds.slice(-6).join(", ");
       const summary =
         "uciOk=" + this.uciOk +
+        ", ready=" + this.ready +
         ", msgCount=" + this.msgCount +
-        ", lastMsg=" + (this.lastMessages.length ? this.lastMessages.join(" | ").slice(0, 120) : "none");
+        ", sent=[" + cmds + "]" +
+        ", last=[" + (shortMsgs || "none") + "]";
 
       let fileInfo = "";
       try {
         const resp = await fetch(WORKER_URL, { cache: "no-store" });
-        const text = await resp.text();
-        const firstLine = text.split(/\r?\n/)[0].trim().slice(0, 60);
-        fileInfo =
-          " | HTTP " + resp.status +
-          ", bytes=" + text.length +
-          ", type=" + (resp.headers.get("content-type") || "unknown") +
-          ", head=" + JSON.stringify(firstLine);
+        const buf = await resp.arrayBuffer();
+        fileInfo = " | HTTP " + resp.status + ", bytes=" + buf.byteLength;
       } catch (err) {
         fileInfo = " | fetchErr=" + err.message;
       }
@@ -273,10 +278,22 @@
         clearInterval(this.uciRetryTimer);
         this.uciRetryTimer = null;
       }
+      if (this.readyTimer) {
+        clearTimeout(this.readyTimer);
+        this.readyTimer = null;
+      }
+      if (this.isReadyRetryTimer) {
+        clearTimeout(this.isReadyRetryTimer);
+        this.isReadyRetryTimer = null;
+      }
     }
 
     _post(command) {
       if (!this.worker || this.failed) return;
+      this.sentCmds.push(command);
+      if (this.sentCmds.length > 20) {
+        this.sentCmds.shift();
+      }
       try {
         this.worker.postMessage(command);
       } catch (err) {
@@ -385,7 +402,9 @@
       if (this.appliedMultiPv !== job.multiPv) {
         this.currentMultiPv = job.multiPv;
         this.appliedMultiPv = job.multiPv;
-        this._post("setoption name MultiPV value " + job.multiPv);
+        if (this.availableOptions.size === 0 || this.availableOptions.has("MultiPV")) {
+          this._post("setoption name MultiPV value " + job.multiPv);
+        }
       }
 
       this._post("position fen " + job.fen);
@@ -401,6 +420,14 @@
     _handleLine(line) {
       if (!line) return;
 
+      if (line.indexOf("option name ") === 0) {
+        const optMatch = /^option name (.+?) type /.exec(line);
+        if (optMatch) {
+          this.availableOptions.add(optMatch[1].trim());
+        }
+        return;
+      }
+
       if (line === "uciok") {
         if (!this.uciOk) {
           this.uciOk = true;
@@ -408,11 +435,16 @@
             clearInterval(this.uciRetryTimer);
             this.uciRetryTimer = null;
           }
-          this._post("setoption name Threads value 1");
-          this._post("setoption name Hash value 32");
-          this._post("setoption name MultiPV value " + this.currentMultiPv);
-          this.appliedMultiPv = this.currentMultiPv;
-          this._post("isready");
+          this.readyTimer = setTimeout(() => {
+            if (!this.ready && !this.failed) {
+              this._post("isready");
+              this.isReadyRetryTimer = setTimeout(() => {
+                if (!this.ready && !this.failed) {
+                  this._post("isready");
+                }
+              }, 4000);
+            }
+          }, 50);
         }
         return;
       }
@@ -422,11 +454,19 @@
           this.ready = true;
           this._clearTimers();
           this._emitState("ready");
+          this.waitingForReady = false;
+          this.searching = false;
+          if (this.queuedJob) {
+            this._dispatchQueued();
+          }
+          return;
         }
-        this.waitingForReady = false;
-        this.searching = false;
-        if (this.queuedJob) {
-          this._dispatchQueued();
+        if (this.waitingForReady) {
+          this.waitingForReady = false;
+          this.searching = false;
+          if (this.queuedJob) {
+            this._dispatchQueued();
+          }
         }
         return;
       }
