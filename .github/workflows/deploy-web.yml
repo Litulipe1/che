@@ -33,13 +33,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf dist .vendor-tmp
-          mkdir -p dist/vendor .vendor-tmp
+          rm -rf dist vendor-tmp
+          mkdir -p dist/vendor vendor-tmp
 
           cp index.html style.css pieces.js engine.js app.js dist/
 
-          cd .vendor-tmp
-          npm init -y >/dev/null
+          cd vendor-tmp
+          printf '{"name":"vendor-tmp","private":true}\n' > package.json
           npm install --no-audit --no-fund chess.js@0.10.3 stockfish@10.0.2
 
           CHESS_SRC="node_modules/chess.js/chess.js"
@@ -66,7 +66,7 @@ jobs:
           cp "${SF_SRC}" ../dist/vendor/stockfish.js
 
           cd ..
-          rm -rf .vendor-tmp
+          rm -rf vendor-tmp
 
           CHESS_SIZE=$(wc -c < dist/vendor/chess.js)
           SF_SIZE=$(wc -c < dist/vendor/stockfish.js)
