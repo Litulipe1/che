@@ -1,0 +1,95 @@
+name: Deploy ChessAnalyzer Web
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build static site and fetch vendor libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist .vendor-tmp
+          mkdir -p dist/vendor .vendor-tmp
+
+          cp index.html style.css pieces.js engine.js app.js dist/
+
+          cd .vendor-tmp
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund chess.js@0.10.3 stockfish@10.0.2
+
+          CHESS_SRC="node_modules/chess.js/chess.js"
+          if [[ ! -s "${CHESS_SRC}" ]]; then
+            echo "chess.js not found"
+            exit 1
+          fi
+          cp "${CHESS_SRC}" ../dist/vendor/chess.js
+
+          SF_SRC=""
+          for candidate in node_modules/stockfish/src/stockfish.js node_modules/stockfish/stockfish.js; do
+            if [[ -s "${candidate}" ]]; then
+              SF_SRC="${candidate}"
+              break
+            fi
+          done
+          if [[ -z "${SF_SRC}" ]]; then
+            SF_SRC="$(find node_modules/stockfish -type f -name "stockfish.js" -print -quit)"
+          fi
+          if [[ -z "${SF_SRC}" || ! -s "${SF_SRC}" ]]; then
+            echo "stockfish.js not found"
+            exit 1
+          fi
+          cp "${SF_SRC}" ../dist/vendor/stockfish.js
+
+          cd ..
+          rm -rf .vendor-tmp
+
+          CHESS_SIZE=$(wc -c < dist/vendor/chess.js)
+          SF_SIZE=$(wc -c < dist/vendor/stockfish.js)
+          echo "chess.js bytes: ${CHESS_SIZE}"
+          echo "stockfish.js bytes: ${SF_SIZE}"
+
+          if (( CHESS_SIZE < 10000 )); then
+            echo "chess.js appears incomplete"
+            exit 1
+          fi
+          if (( SF_SIZE < 200000 )); then
+            echo "stockfish.js appears incomplete"
+            exit 1
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
