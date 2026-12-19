@@ -1,4 +1,6 @@
 (function (global) {
+  const WORKER_URL = "./vendor/stockfish.js?v=10.0.2";
+
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
   }
@@ -143,6 +145,9 @@
       this.ready = false;
       this.failed = false;
       this.initTimer = null;
+      this.uciRetryTimer = null;
+      this.msgCount = 0;
+      this.lastMessages = [];
 
       this.currentMultiPv = 3;
       this.appliedMultiPv = null;
@@ -160,7 +165,7 @@
 
       if (global.location && global.location.protocol === "file:") {
         this._fail(
-          "Web Worker diblokir browser pada protokol file://. Buka aplikasi ini melalui GitHub Pages atau server HTTP lokal (misalnya: python3 -m http.server)."
+          "Web Worker diblokir browser pada protokol file://. Buka aplikasi ini melalui GitHub Pages atau server HTTP lokal."
         );
         return;
       }
@@ -171,19 +176,25 @@
       }
 
       try {
-        this.worker = new Worker("./vendor/stockfish.js");
+        this.worker = new Worker(WORKER_URL);
       } catch (err) {
-        this._fail("Gagal memuat Stockfish Worker (./vendor/stockfish.js): " + err.message);
+        this._fail("Gagal memuat Stockfish Worker (" + WORKER_URL + "): " + err.message);
         return;
       }
 
       this.worker.onmessage = (event) => {
-        const line = typeof event.data === "string" ? event.data : String(event.data || "");
-        this._handleLine(line.trim());
+        this._handleMessage(event.data);
       };
 
       this.worker.onerror = (event) => {
-        const detail = (event && event.message) ? event.message : "File ./vendor/stockfish.js tidak dapat dijalankan.";
+        const parts = [];
+        if (event && event.message) parts.push(event.message);
+        if (event && event.filename) {
+          parts.push(event.filename + (event.lineno ? ":" + event.lineno : ""));
+        }
+        const detail = parts.length
+          ? parts.join(" @ ")
+          : "File " + WORKER_URL + " tidak dapat dijalankan.";
         this._fail("Error Stockfish Worker: " + detail);
       };
 
@@ -192,13 +203,76 @@
       };
 
       this.initTimer = setTimeout(() => {
-        if (!this.ready && !this.failed) {
-          this._fail("Stockfish tidak merespons (timeout inisialisasi UCI). Pastikan file ./vendor/stockfish.js valid.");
+        this._handleTimeout();
+      }, 20000);
+
+      let retries = 0;
+      this.uciRetryTimer = setInterval(() => {
+        if (this.uciOk || this.ready || this.failed) {
+          clearInterval(this.uciRetryTimer);
+          this.uciRetryTimer = null;
+          return;
         }
-      }, 15000);
+        retries += 1;
+        if (retries <= 6) {
+          this._post("uci");
+        }
+      }, 2000);
 
       this._emitState("init");
       this._post("uci");
+    }
+
+    _handleMessage(rawData) {
+      const text = typeof rawData === "string" ? rawData : String(rawData || "");
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        this.msgCount += 1;
+        this.lastMessages.push(line);
+        if (this.lastMessages.length > 3) {
+          this.lastMessages.shift();
+        }
+        this._handleLine(line);
+      }
+    }
+
+    async _handleTimeout() {
+      if (this.ready || this.failed) return;
+
+      const summary =
+        "uciOk=" + this.uciOk +
+        ", msgCount=" + this.msgCount +
+        ", lastMsg=" + (this.lastMessages.length ? this.lastMessages.join(" | ").slice(0, 120) : "none");
+
+      let fileInfo = "";
+      try {
+        const resp = await fetch(WORKER_URL, { cache: "no-store" });
+        const text = await resp.text();
+        const firstLine = text.split(/\r?\n/)[0].trim().slice(0, 60);
+        fileInfo =
+          " | HTTP " + resp.status +
+          ", bytes=" + text.length +
+          ", type=" + (resp.headers.get("content-type") || "unknown") +
+          ", head=" + JSON.stringify(firstLine);
+      } catch (err) {
+        fileInfo = " | fetchErr=" + err.message;
+      }
+
+      if (this.ready || this.failed) return;
+      this._fail("Timeout inisialisasi UCI (" + summary + fileInfo + ").");
+    }
+
+    _clearTimers() {
+      if (this.initTimer) {
+        clearTimeout(this.initTimer);
+        this.initTimer = null;
+      }
+      if (this.uciRetryTimer) {
+        clearInterval(this.uciRetryTimer);
+        this.uciRetryTimer = null;
+      }
     }
 
     _post(command) {
@@ -211,10 +285,7 @@
     }
 
     _fail(message) {
-      if (this.initTimer) {
-        clearTimeout(this.initTimer);
-        this.initTimer = null;
-      }
+      this._clearTimers();
       this.failed = true;
       this.searching = false;
       this.waitingForReady = false;
@@ -331,22 +402,25 @@
       if (!line) return;
 
       if (line === "uciok") {
-        this.uciOk = true;
-        this._post("setoption name Threads value 1");
-        this._post("setoption name Hash value 32");
-        this._post("setoption name MultiPV value " + this.currentMultiPv);
-        this.appliedMultiPv = this.currentMultiPv;
-        this._post("isready");
+        if (!this.uciOk) {
+          this.uciOk = true;
+          if (this.uciRetryTimer) {
+            clearInterval(this.uciRetryTimer);
+            this.uciRetryTimer = null;
+          }
+          this._post("setoption name Threads value 1");
+          this._post("setoption name Hash value 32");
+          this._post("setoption name MultiPV value " + this.currentMultiPv);
+          this.appliedMultiPv = this.currentMultiPv;
+          this._post("isready");
+        }
         return;
       }
 
       if (line === "readyok") {
         if (!this.ready) {
           this.ready = true;
-          if (this.initTimer) {
-            clearTimeout(this.initTimer);
-            this.initTimer = null;
-          }
+          this._clearTimers();
           this._emitState("ready");
         }
         this.waitingForReady = false;
@@ -532,10 +606,7 @@
     }
 
     dispose() {
-      if (this.initTimer) {
-        clearTimeout(this.initTimer);
-        this.initTimer = null;
-      }
+      this._clearTimers();
       if (this.worker) {
         this.worker.terminate();
         this.worker = null;
