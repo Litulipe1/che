@@ -1121,10 +1121,16 @@
       els.historyStrip.appendChild(chip);
     }
 
-    const activeChip = els.historyStrip.querySelector(".history-chip.active");
-    if (activeChip && typeof activeChip.scrollIntoView === "function") {
-      activeChip.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-    }
+  const activeChip = els.historyStrip.querySelector(".history-chip.active");
+ if (activeChip) {
+   const stripRect = els.historyStrip.getBoundingClientRect();
+   const chipRect = activeChip.getBoundingClientRect();
+   if (chipRect.left < stripRect.left) {
+     els.historyStrip.scrollLeft += chipRect.left - stripRect.left - 8;
+   } else if (chipRect.right > stripRect.right) {
+     els.historyStrip.scrollLeft += chipRect.right - stripRect.right + 8;
+   }
+ }
   }
 
   function executeMove(from, to, promotion) {
