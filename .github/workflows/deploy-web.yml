@@ -40,7 +40,7 @@ jobs:
 
           cd vendor-tmp
           printf '{"name":"vendor-tmp","private":true}\n' > package.json
-          npm install --no-audit --no-fund chess.js@0.10.3 stockfish@10.0.2
+          npm install --no-audit --no-fund chess.js@0.10.3 stockfish.js@10.0.2
 
           CHESS_SRC="node_modules/chess.js/chess.js"
           if [[ ! -s "${CHESS_SRC}" ]]; then
@@ -49,45 +49,15 @@ jobs:
           fi
           cp "${CHESS_SRC}" ../dist/vendor/chess.js
 
-          echo "Files inside stockfish package:"
-          find node_modules/stockfish -maxdepth 3 -type f -exec ls -lh {} +
+          echo "Files inside stockfish.js package:"
+          ls -lh node_modules/stockfish.js
 
-          SF_ASM="$(find node_modules/stockfish -type f -name "*.js" -iname "*asm*" ! -iname "*wasm*" -size +500k -print -quit)"
-          if [[ -n "${SF_ASM}" ]]; then
-            echo "Selected pure JS stockfish: ${SF_ASM}"
-            cp "${SF_ASM}" ../dist/vendor/stockfish.js
-          else
-            SF_WASM="$(find node_modules/stockfish -type f -name "*.wasm" -size +100k -print -quit)"
-            if [[ -n "${SF_WASM}" ]]; then
-              SF_DIR="$(dirname "${SF_WASM}")"
-              SF_BASE_JS="${SF_WASM%.wasm}.js"
-              if [[ -s "${SF_BASE_JS}" ]]; then
-                SF_JS="${SF_BASE_JS}"
-              elif [[ -s "${SF_DIR}/stockfish.js" ]]; then
-                SF_JS="${SF_DIR}/stockfish.js"
-              else
-                SF_JS=""
-              fi
-              if [[ -n "${SF_JS}" ]]; then
-                echo "Selected WASM stockfish: ${SF_JS} + ${SF_WASM}"
-                cp "${SF_JS}" ../dist/vendor/stockfish.js
-                cp "${SF_WASM}" "../dist/vendor/$(basename "${SF_WASM}")"
-              fi
-            fi
-          fi
-
-          if [[ ! -s ../dist/vendor/stockfish.js ]]; then
-            SF_BIG="$(find node_modules/stockfish -type f -name "stockfish*.js" ! -name "*worker*" ! -name "*multi*" -size +200k -print -quit)"
-            if [[ -n "${SF_BIG}" ]]; then
-              echo "Selected fallback JS stockfish: ${SF_BIG}"
-              cp "${SF_BIG}" ../dist/vendor/stockfish.js
-            fi
-          fi
-
-          if [[ ! -s ../dist/vendor/stockfish.js ]]; then
-            echo "No usable stockfish.js found"
+          SF_SRC="node_modules/stockfish.js/stockfish.js"
+          if [[ ! -s "${SF_SRC}" ]]; then
+            echo "stockfish.js not found"
             exit 1
           fi
+          cp "${SF_SRC}" ../dist/vendor/stockfish.js
 
           cd ..
           rm -rf vendor-tmp
@@ -101,20 +71,9 @@ jobs:
             echo "chess.js appears incomplete"
             exit 1
           fi
-
-          WASM_OUT="$(find dist/vendor -maxdepth 1 -type f -name "*.wasm" -print -quit)"
-          if [[ -n "${WASM_OUT}" ]]; then
-            WASM_SIZE=$(wc -c < "${WASM_OUT}")
-            echo "wasm file: ${WASM_OUT} (${WASM_SIZE} bytes)"
-            if (( SF_SIZE < 30000 || WASM_SIZE < 100000 )); then
-              echo "stockfish WASM bundle appears incomplete"
-              exit 1
-            fi
-          else
-            if (( SF_SIZE < 200000 )); then
-              echo "stockfish.js appears incomplete"
-              exit 1
-            fi
+          if (( SF_SIZE < 500000 )); then
+            echo "stockfish.js appears incomplete"
+            exit 1
           fi
 
       - name: Setup Pages
@@ -128,4 +87,3 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-        
